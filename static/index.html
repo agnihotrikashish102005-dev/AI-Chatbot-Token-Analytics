@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Simple Chatbot</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: Arial, sans-serif; margin: 0; padding: 20px; background: #f5f5f5; }
+  h2 { margin: 0 0 15px; }
+  h3 { margin: 0 0 12px; }
+
+  .layout { display: flex; gap: 20px; align-items: flex-start; max-width: 1200px; margin: 0 auto; }
+  .left, .right { flex: 1; min-width: 0; }
+
+  .chat-box { background: white; border-radius: 10px; padding: 20px; height: 400px; overflow-y: auto; box-shadow: 0 2px 6px rgba(0,0,0,0.1); }
+  .msg { margin: 10px 0; padding: 10px 14px; border-radius: 10px; max-width: 80%; }
+  .user { background: #d1e7ff; margin-left: auto; text-align: right; }
+  .bot { background: #eee; }
+  .input-row { display: flex; gap: 8px; margin-top: 12px; }
+  input { flex: 1; padding: 10px; border-radius: 6px; border: 1px solid #ccc; }
+  button { padding: 10px 20px; border-radius: 6px; border: none; background: #2563eb; color: white; cursor: pointer; }
+
+  .panel { background: white; border-radius: 10px; padding: 20px; box-shadow: 0 2px 6px rgba(0,0,0,0.1); height: 400px; overflow-y: auto; }
+  .stats-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 15px; }
+  .stat-card { background: #f8f9fb; border-radius: 8px; padding: 12px; text-align: center; }
+  .stat-card .value { font-size: 20px; font-weight: bold; color: #2563eb; }
+  .stat-card .label { font-size: 11px; color: #666; margin-top: 3px; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th, td { padding: 6px 8px; text-align: left; border-bottom: 1px solid #eee; }
+  th { background: #2563eb; color: white; position: sticky; top: 0; }
+  .estimated-badge { background: #fef3c7; color: #92400e; padding: 1px 4px; border-radius: 4px; font-size: 9px; }
+
+  @media (max-width: 800px) {
+    .layout { flex-direction: column; }
+  }
+</style>
+</head>
+<body>
+  <h2>Simple Async Chatbot (FastAPI + Groq)</h2>
+
+  <div class="layout">
+    <div class="left">
+      <div class="chat-box" id="chatBox"></div>
+      <div class="input-row">
+        <input type="text" id="userInput" placeholder="Kuch pucho..." onkeydown="if(event.key==='Enter') sendMessage()">
+        <button onclick="sendMessage()">Send</button>
+      </div>
+    </div>
+
+    <div class="right">
+      <div class="panel">
+        <h3>📊 Usage Analytics</h3>
+        <div class="stats-grid" id="statsGrid"></div>
+        <table>
+          <thead>
+            <tr><th>Time</th><th>Ep</th><th>Msg</th><th>Tok</th><th>ms</th><th>$</th></tr>
+          </thead>
+          <tbody id="recentBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+<script>
+async function sendMessage() {
+    const input = document.getElementById('userInput');
+    const chatBox = document.getElementById('chatBox');
+    const message = input.value.trim();
+    if (!message) return;
+
+    chatBox.innerHTML += `<div class="msg user">${message}</div>`;
+    input.value = '';
+
+    const botDiv = document.createElement('div');
+    botDiv.className = 'msg bot';
+    botDiv.textContent = '';
+    chatBox.appendChild(botDiv);
+
+    // streaming endpoint - response word-by-word aayega, page reload kabhi nahi hota
+    const response = await fetch('/chat-stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message })
+    });
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+
+    while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        botDiv.textContent += decoder.decode(value);
+        chatBox.scrollTop = chatBox.scrollHeight;
+    }
+
+    // Reply complete hote hi right-side analytics khud update ho jaata hai - no reload
+    loadAnalytics();
+}
+
+async function loadAnalytics() {
+    const statsRes = await fetch("/analytics");
+    const stats = await statsRes.json();
+
+    const statsGrid = document.getElementById("statsGrid");
+    if (!stats.total_queries) {
+        statsGrid.innerHTML = "<p style='color:#666; grid-column: 1/-1;'>Abhi tak koi query nahi hui.</p>";
+        document.getElementById("recentBody").innerHTML = "";
+        return;
+    }
+    statsGrid.innerHTML = `
+        <div class="stat-card"><div class="value">${stats.total_queries}</div><div class="label">Queries</div></div>
+        <div class="stat-card"><div class="value">$${stats.total_estimated_cost_usd}</div><div class="label">Est. Cost</div></div>
+        <div class="stat-card"><div class="value">${stats.total_input_tokens + stats.total_output_tokens}</div><div class="label">Total Tokens</div></div>
+        <div class="stat-card"><div class="value">${stats.avg_response_time_ms} ms</div><div class="label">Avg Time</div></div>
+    `;
+
+    const recentRes = await fetch("/analytics/recent?limit=8");
+    const recent = await recentRes.json();
+    const tbody = document.getElementById("recentBody");
+    tbody.innerHTML = "";
+    recent.forEach(log => {
+        const time = new Date(log.created_at).toLocaleTimeString();
+        const badge = log.is_estimated ? ' <span class="estimated-badge">est.</span>' : '';
+        tbody.innerHTML += `<tr>
+            <td>${time}</td><td>${log.endpoint === 'chat-stream' ? 'stream' : 'chat'}</td>
+            <td>${log.message.slice(0, 20)}</td>
+            <td>${log.input_tokens}/${log.output_tokens}${badge}</td>
+            <td>${log.response_time_ms}</td><td>$${log.estimated_cost_usd}</td>
+        </tr>`;
+    });
+}
+
+// Page pehli baar khulte hi analytics load ho jaata hai - iske baad bina reload kiye hi sab update hota rahega
+loadAnalytics();
+</script>
+</body>
+</html>
